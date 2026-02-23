@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <title>台灣 PCB / CCL 進出口數據分析</title>
+    <script src="https://code.highcharts.com/stock/highstock.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.2/papaparse.min.js"></script>
+    <style>
+        body { font-family: "Microsoft JhengHei", sans-serif; margin: 20px; background-color: #f4f6f8; }
+        .container { max-width: 1300px; margin: auto; background: white; padding: 25px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+        .controls { display: flex; gap: 25px; margin-bottom: 20px; padding: 18px; background: #f8f9fa; border-radius: 8px; border-left: 5px solid #2c3e50; align-items: center; }
+        h2 { color: #2c3e50; margin-bottom: 5px; }
+        .source-text { font-size: 13px; color: #7f8c8d; margin-bottom: 20px; }
+        .unit-tag { text-align: right; font-size: 13px; color: #666; margin-bottom: 5px; font-weight: bold; }
+        .table-wrapper { max-height: 450px; overflow-y: auto; border: 1px solid #ddd; border-radius: 4px; }
+        
+        table { width: 100%; border-collapse: collapse; font-size: 14px; table-layout: fixed; }
+        th { background-color: #f1f1f1; position: sticky; top: 0; z-index: 10; padding: 12px; border: 1px solid #ddd; }
+        
+        /* 財務級數字對齊 (等寬字型) */
+        .num-cell { 
+            text-align: right; 
+            padding: 10px 15px; 
+            border: 1px solid #ddd;
+            font-family: "JetBrains Mono", "Consolas", "Monaco", monospace; 
+            font-variant-numeric: tabular-nums; 
+            white-space: nowrap;
+        }
+        td.label-cell { text-align: center; font-weight: bold; border: 1px solid #ddd; }
+        .loading { text-align: center; padding: 100px; font-size: 1.2em; color: #666; }
+        select { padding: 6px 12px; border-radius: 4px; border: 1px solid #ccc; background: white; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>📈 台灣 PCB / CCL 進出口數據分析</h2>
+    <div class="source-text">資料來源：經濟部國際貿易署</div>
+    
+    <div id="loader" class="loading">正在讀取雲端數據...</div>
+
+    <div id="mainContent" style="display:none;">
+        <div class="controls">
+            <div><strong>產品類別：</strong>
+                <select id="prodSelect" onchange="processAndRender()">
+                    <option value="PCB">電路板 (PCB)</option>
+                    <option value="CCL">銅箔基板 (CCL)</option>
+                </select>
+            </div>
+            <div><strong>數據模式：</strong>
+                <select id="typeSelect" onchange="processAndRender()">
+                    <option value="出口">出口資訊</option>
+                    <option value="進口">進口資訊</option>
+                </select>
+            </div>
+            <div><strong>週期：</strong>
+                <select id="periodSelect" onchange="processAndRender()">
+                    <option value="month">按月查詢</option>
+                    <option value="year">按年查詢</option>
+                </select>
+            </div>
+        </div>
+
+        <div id="chartContainer" style="width: 100%; height: 550px; margin-bottom: 20px;"></div>
+
+        <div class="unit-tag">單位：千美元</div>
+        <div class="table-wrapper">
+            <table id="mainTable">
+                <thead id="tableHeader"></thead>
+                <tbody id="tableBody"></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<script>
+let rawArray = [];
+const csvUrl = "https://docs.google.com/spreadsheets/d/1RQtLtpjN1f5wNJjwc5YxVgkPpoAMBftc6JiI2d-i1fM/export?format=csv&gid=0";
+
+Papa.parse(csvUrl, {
+    download: true,
+    header: false,
+    complete: function(results) {
+        if (results.data && results.data.length > 1) {
+            rawArray = results.data;
+            document.getElementById('loader').style.display = 'none';
+            document.getElementById('mainContent').style.display = 'block';
+            processAndRender();
+        }
+    }
+});
+
+function processAndRender() {
+    const prodType = document.getElementById('prodSelect').value;
+    const tradeType = document.getElementById('typeSelect').value;
+    const period = document.getElementById('periodSelect').value;
+    
+    let colIdx = [];
+    let colNames = [];
+
+    if (prodType === 'PCB') {
+        colNames = ["單面板", "雙面板", "多層板", "軟板", "其他"];
+        colIdx = (tradeType === '進口') ? [2, 3, 4, 5, 6] : [7, 8, 9, 10, 11];
+    } else {
+        colNames = ["酚醛樹脂基板", "軟性基板", "環氧樹脂基板", "其他基板"];
+        colIdx = (tradeType === '進口') ? [12, 13, 14, 15] : [16, 17, 18, 19];
+    }
+
+    let dataList = [];
+    for(let i = 1; i < rawArray.length; i++) {
+        const row = rawArray[i];
+        const year = parseInt(row[0]);
+        const month = parseInt(row[1]);
+        if (isNaN(year)) continue;
+
+        let vals = colIdx.map(idx => (parseFloat(String(row[idx]).replace(/,/g, '')) || 0) / 1000);
+        let total = vals.reduce((a, b) => a + b, 0);
+
+        if (total === 0) continue;
+
+        dataList.push({
+            timestamp: Date.UTC(year, month - 1, 1),
+            label: `${year}/${String(month).padStart(2, '0')}`,
+            year, month, vals, total
+        });
+    }
+
+    let processed = [];
+    if (period === 'month') {
+        processed = dataList;
+    } else {
+        const years = [...new Set(dataList.map(d => d.year))];
+        years.forEach(y => {
+            const yData = dataList.filter(d => d.year === y);
+            if (yData.length === 12) {
+                let yearlyVals = colIdx.map((_, i) => yData.reduce((s, d) => s + d.vals[i], 0));
+                let yearlyTotal = yearlyVals.reduce((a, b) => a + b, 0);
+                processed.push({
+                    timestamp: Date.UTC(y, 0, 1),
+                    label: `${y}年`, year: y, vals: yearlyVals, total: yearlyTotal
+                });
+            }
+        });
+    }
+
+    processed.sort((a, b) => a.timestamp - b.timestamp);
+    processed.forEach((d) => {
+        const prev = processed.find(p => p.year === d.year - 1 && (period === 'year' || p.month === d.month));
+        // 計算 YoY 並統一保留一位小數
+        d.yoy = (prev && prev.total > 0) ? parseFloat(((d.total - prev.total) / prev.total * 100).toFixed(1)) : null;
+    });
+
+    renderChart(processed, colNames, period);
+    renderTable(processed, colNames);
+}
+
+function renderChart(data, names, period) {
+    const series = names.map((name, i) => ({
+        type: 'column',
+        name: name,
+        data: data.map(d => [d.timestamp, d.vals[i]]),
+        tooltip: { pointFormat: '<span style="color:{point.color}">\u25CF</span> {series.name}: <b>{point.y:,.0f}</b><br/>' }
+    }));
+
+    series.push({
+        type: 'line',
+        name: 'YoY %',
+        data: data.map(d => [d.timestamp, d.yoy]),
+        yAxis: 1,
+        color: '#d32f2f',
+        marker: { enabled: true, radius: 4 },
+        // 強制 YoY 提示框顯示一位小數 {point.y:,.1f}
+        tooltip: { pointFormat: '<span style="color:{point.color}">\u25CF</span> {series.name}: <b>{point.y:,.1f}%</b><br/>' }
+    });
+
+    Highcharts.stockChart('chartContainer', {
+        credits: { enabled: false },
+        exporting: { enabled: false },
+        rangeSelector: { enabled: false },
+        navigator: {
+            enabled: true,
+            adaptToUpdatedData: false,
+            series: { color: '#ddd', fillOpacity: 0.1 }
+        },
+        scrollbar: { enabled: true },
+        xAxis: {
+            type: 'datetime',
+            // 預設顯示最近 24 個月
+            range: (period === 'month' && data.length >= 24) ? (24 * 30 * 24 * 3600 * 1000) : undefined
+        },
+        yAxis: [{
+            title: { text: '金額 (千美元)' },
+            height: '100%', lineWidth: 1, opposite: false,
+            labels: { formatter: function() { return this.value.toLocaleString(); } }
+        }, {
+            title: { text: 'YoY (%)' },
+            height: '100%', opposite: true, gridLineWidth: 0,
+            labels: { format: '{value}%' }
+        }],
+        tooltip: {
+            shared: true,
+            split: false
+        },
+        plotOptions: { column: { stacking: 'normal' } },
+        legend: { enabled: true, verticalAlign: 'bottom' },
+        series: series
+    });
+}
+
+function renderTable(data, names) {
+    const header = document.getElementById('tableHeader');
+    const body = document.getElementById('tableBody');
+    
+    let headerHtml = `<tr><th>時間</th>`;
+    names.forEach(n => { headerHtml += `<th>${n}</th>`; });
+    headerHtml += `<th>總計金額</th><th>YoY</th></tr>`;
+    header.innerHTML = headerHtml;
+
+    body.innerHTML = [...data].reverse().map(d => `
+        <tr>
+            <td class="label-cell">${d.label}</td>
+            ${d.vals.map(v => `<td class="num-cell">${Math.round(v).toLocaleString()}</td>`).join('')}
+            <td class="num-cell" style="background-color: #f0f7ff; font-weight:bold;">${Math.round(d.total).toLocaleString()}</td>
+            <td class="num-cell" style="color:${d.yoy > 0 ? '#d32f2f' : (d.yoy < 0 ? '#28a745' : '#333')}; font-weight:bold;">
+                ${d.yoy !== null ? (d.yoy > 0 ? '+' : '') + d.yoy.toFixed(1) + '%' : '-'}
+            </td>
+        </tr>
+    `).join('');
+}
+</script>
+
+</body>
+</html>
